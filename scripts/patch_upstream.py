@@ -30,6 +30,54 @@ def replace_once_across(paths: list[Path], before: str, after: str) -> None:
     replace_once(matches[0], before, after)
 
 
+def guard_group_cleanup(chrome: Path) -> None:
+    # try_wait(None) proves the direct child has not been reaped. With the
+    # exclusive Child handle it will retain its PID even if it now exits.
+    # Some or an observation error supplies no authority to signal a group.
+    for signature, child in [
+        ("impl ChromeProcess {\n    pub fn kill(&mut self) {", "self.child"),
+        ("fn terminate_launched_chrome(child: &mut Child) {", "child"),
+    ]:
+        replace_once(chrome, signature, signature + f"""
+        if !matches!({child}.try_wait(), Ok(None)) {{
+            return;
+        }}""")
+    replace_once(chrome,
+                 """        // SAFETY: pre_exec runs between fork() and exec() in the child.
+        // setpgid is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }""",
+                 "        cmd.process_group(0);")
+    anchor = "    #[test]\n    fn test_chrome_process_drop_cleans_temp_dir()"
+    regression = Path(__file__).with_name("owned_group_test.rs").read_text()
+    replace_once(chrome, anchor, regression + "\n" + anchor)
+
+
+def owned_launch(source: Path) -> None:
+    """Generic launcher protocol. The caller owns the guardian executable."""
+    chrome = source / "cli/src/native/cdp/chrome.rs"
+    guard_group_cleanup(chrome)
+    replace_once(chrome, "    let mut cmd = Command::new(chrome_path);", """    let mut cmd = if let Some(launcher) = std::env::var_os("AGENT_BROWSER_OWNED_LAUNCHER") {
+        if !std::path::Path::new(&launcher).is_absolute() {
+            return Err("owned launcher requires an absolute executable".into());
+        }
+        let mut cmd = Command::new(launcher);
+        cmd.arg("--private-slingring-launch-proxy").arg(chrome_path);
+        cmd
+    } else {
+        Command::new(chrome_path)
+    };""")
+    replace_once(source / "cli/src/main.rs", "fn main() {", """fn main() {
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--owned-launch-protocol")]) {
+        println!("owned-launch-v1");
+        return;
+    }""")
+
+
 def patch(source: Path) -> None:
     crate = source / "cli" / "Cargo.toml"
     if not crate.exists():
@@ -38,6 +86,7 @@ def patch(source: Path) -> None:
     actions = source / "cli/src/native/actions.rs"
     state = source / "cli/src/native/state.rs"
     chrome = source / "cli/src/native/cdp/chrome.rs"
+    owned_launch(source)
     daemon = source / "cli/src/native/daemon.rs"
     running = source / "cli/src/session_settings/running.rs"
 
