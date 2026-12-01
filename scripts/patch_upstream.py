@@ -57,6 +57,27 @@ def guard_group_cleanup(chrome: Path) -> None:
     replace_once(chrome, anchor, regression + "\n" + anchor)
 
 
+def owned_launch(source: Path) -> None:
+    """Generic launcher protocol. The caller owns the guardian executable."""
+    chrome = source / "cli/src/native/cdp/chrome.rs"
+    guard_group_cleanup(chrome)
+    replace_once(chrome, "    let mut cmd = Command::new(chrome_path);", """    let mut cmd = if let Some(launcher) = std::env::var_os("AGENT_BROWSER_OWNED_LAUNCHER") {
+        if !std::path::Path::new(&launcher).is_absolute() {
+            return Err("owned launcher requires an absolute executable".into());
+        }
+        let mut cmd = Command::new(launcher);
+        cmd.arg("--private-slingring-launch-proxy").arg(chrome_path);
+        cmd
+    } else {
+        Command::new(chrome_path)
+    };""")
+    replace_once(source / "cli/src/main.rs", "fn main() {", """fn main() {
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--owned-launch-protocol")]) {
+        println!("owned-launch-v1");
+        return;
+    }""")
+
+
 def patch(source: Path) -> None:
     crate = source / "cli" / "Cargo.toml"
     if not crate.exists():
@@ -65,7 +86,7 @@ def patch(source: Path) -> None:
     actions = source / "cli/src/native/actions.rs"
     state = source / "cli/src/native/state.rs"
     chrome = source / "cli/src/native/cdp/chrome.rs"
-    guard_group_cleanup(chrome)
+    owned_launch(source)
     daemon = source / "cli/src/native/daemon.rs"
     running = source / "cli/src/session_settings/running.rs"
 
