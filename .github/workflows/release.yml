@@ -9,6 +9,10 @@ on:
         description: 'Optional stable upstream tag (blank = latest stable)'
         required: false
         type: string
+      revision:
+        description: 'Optional browse revision for a rebuilt upstream version (1 publishes v0.45.0-1)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -22,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.upstream.outputs.tag }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
       targets: ${{ steps.upstream.outputs.targets }}
     steps:
       - name: Find missing platform assets
@@ -29,6 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          REVISION: ${{ inputs.revision }}
         run: |
           set -euo pipefail
           tag="${REQUESTED_TAG:-}"
@@ -38,9 +44,15 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid upstream tag' >&2; exit 1; }
           gh api "repos/vercel-labs/agent-browser/releases/tags/$tag" --jq 'select(.draft == false and .prerelease == false) | .tag_name' > stable-tag.txt
           test "$(cat stable-tag.txt)" = "$tag"
+          release_tag="$tag"
+          if [[ -n "${REVISION:-}" ]]; then
+            [[ "$REVISION" =~ ^[1-9][0-9]{0,2}$ ]] || { echo 'Invalid browse revision' >&2; exit 1; }
+            release_tag="$tag-$REVISION"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > existing-assets.txt
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > existing-assets.txt
           else
             : > existing-assets.txt
           fi
@@ -65,6 +77,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       upstream_tag: ${{ needs.check.outputs.tag }}
+      release_tag: ${{ needs.check.outputs.release_tag }}
       targets: ${{ needs.check.outputs.targets }}
 
   publish:
@@ -73,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      UPSTREAM_TAG: ${{ needs.check.outputs.tag }}
+      RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -85,21 +98,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p previous
-          if gh release view "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release view "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > previous/assets.txt
-            gh release download "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir previous
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > previous/assets.txt
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir previous
           else
             : > previous/assets.txt
           fi
           python3 scripts/merge_sums.py previous/SHA256SUMS previous/assets.txt dist
-          if gh release view "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Publish the manifest first: if an archive upload then fails, its
             # missing asset is detected and retried on the next scheduled run.
-            gh release upload "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS
-            gh release upload "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" dist/*.tar.gz
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" dist/*.tar.gz
           else
-            gh release create "$UPSTREAM_TAG" dist/*.tar.gz dist/SHA256SUMS \
+            gh release create "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Browse build ${UPSTREAM_TAG#v} (macOS ARM64 and Linux x86_64)" \
+              --title "Browse build ${RELEASE_TAG#v} (macOS ARM64 and Linux x86_64)" \
               --notes 'Unofficial patched agent-browser with stable Chrome defaults, version-aware headless user-agent, Runtime.disable after initialization, and a 15-minute idle timeout. Includes the upstream dashboard. No bot-detection guarantees; console/page-error streaming is limited. See README for measured platform results and limitations.'
           fi

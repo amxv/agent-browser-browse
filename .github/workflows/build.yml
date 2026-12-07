@@ -6,6 +6,10 @@ on:
       upstream_tag:
         required: true
         type: string
+      release_tag:
+        description: 'Published tag; defaults to the upstream tag, or adds a browse revision (v0.45.0-1)'
+        type: string
+        default: ''
       targets:
         type: string
         default: '[{"os":"macos-15","target":"darwin-arm64"},{"os":"ubuntu-24.04","target":"linux-x86_64"}]'
@@ -23,6 +27,7 @@ jobs:
     timeout-minutes: 75
     env:
       UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+      RELEASE_TAG: ${{ inputs.release_tag || inputs.upstream_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,7 +74,7 @@ jobs:
       - name: Smoke test browser defaults and explicit overrides
         run: python3 scripts/smoke.py upstream/cli/target/ci/agent-browser --version "${UPSTREAM_TAG#v}"
       - name: Verify architecture, sign macOS binary, and package
-        run: python3 scripts/package.py "${{ matrix.target }}" "$UPSTREAM_TAG"
+        run: python3 scripts/package.py "${{ matrix.target }}" "$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.target }}

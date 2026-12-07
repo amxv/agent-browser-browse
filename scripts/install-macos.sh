@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
-VERSION="${1:-}"
+REQUEST="${1:-}"
 BASE="$HOME/.local/share/agent-browser-browse"
 BIN_DIR="$HOME/.local/bin"
 ASSET=agent-browser-browse-darwin-arm64.tar.gz
@@ -12,7 +12,9 @@ ASSET=agent-browser-browse-darwin-arm64.tar.gz
 log() { printf '[browse-install] %s\n' "$*"; }
 fail() { log "ERROR: $*" >&2; exit 1; }
 
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid version: $VERSION"
+# A release is an upstream version, optionally followed by a browse revision (0.45.0-1).
+RELEASE_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]{0,2})?$'
+[[ "$REQUEST" =~ $RELEASE_PATTERN ]] || fail "Invalid version: $REQUEST"
 case "$BASE" in /*) ;; *) fail 'Install paths must be absolute';; esac
 case "$BIN_DIR" in /*) ;; *) fail 'Install paths must be absolute';; esac
 VERSIONS="$BASE/versions"
@@ -54,7 +56,7 @@ import pathlib, re, sys
 current, versions = map(pathlib.Path, sys.argv[1:])
 target = current.resolve(strict=True)
 assert target.parent == versions.resolve(strict=True)
-assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", target.name)
+assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]{0,2})?", target.name)
 assert target.is_dir() and not (versions / target.name).is_symlink()
 PY
 elif [ -e "$CURRENT" ]; then
@@ -77,8 +79,31 @@ PY
 }
 check_sessions
 
-base_url="https://github.com/amxv/agent-browser-browse/releases/download/v$VERSION"
-log "Fetching patched v$VERSION"
+# A bare upstream version installs its newest published browse revision, so the
+# daily updater, which only knows the upstream version, never downgrades one.
+if [[ "$REQUEST" == *-* ]]; then
+  RELEASE="$REQUEST"
+else
+  curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 45 \
+    "https://api.github.com/repos/amxv/agent-browser-browse/releases?per_page=100" --output "$stage/releases.json" ||
+    fail 'Release lookup failed; keeping installed binary'
+  RELEASE="$(python3 -I - "$stage/releases.json" "$REQUEST" <<'PY'
+import json, re, sys
+releases, version = json.load(open(sys.argv[1])), sys.argv[2]
+pattern = re.compile("v" + re.escape(version) + r"(?:-([1-9][0-9]{0,2}))?")
+found = [int(m.group(1) or 0) for r in releases
+         if not r["draft"] and not r["prerelease"] and (m := pattern.fullmatch(r["tag_name"]))]
+if not found:
+    sys.exit("no published release for this version")
+best = max(found)
+print(version if best == 0 else f"{version}-{best}")
+PY
+)" || fail "No published browse release for $REQUEST; keeping installed binary"
+fi
+[[ "$RELEASE" =~ $RELEASE_PATTERN ]] || fail 'Invalid resolved release'
+VERSION="${RELEASE%%-*}"
+base_url="https://github.com/amxv/agent-browser-browse/releases/download/v$RELEASE"
+log "Fetching patched v$RELEASE"
 curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 180 \
   "$base_url/$ASSET" --output "$stage/$ASSET" || fail 'Release download failed; keeping installed binary'
 curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 45 \
@@ -123,7 +148,7 @@ chmod 755 "$new_binary"
 [ "$("$new_binary" --version)" = "agent-browser $VERSION" ] || fail 'Compiled binary version mismatch'
 
 # Never activate an old, unverified directory just because its version matches.
-version_dir="$VERSIONS/$VERSION"
+version_dir="$VERSIONS/$RELEASE"
 if [ -e "$version_dir" ] || [ -L "$version_dir" ]; then
   [ -d "$version_dir" ] && [ ! -L "$version_dir" ] || fail 'Existing version is not a managed directory'
   python3 -I - "$stage/unpacked" "$version_dir" <<'PY' || fail 'Existing version differs from the verified release; leaving it untouched'
@@ -159,4 +184,4 @@ python3 -I - "$stage/current" "$CURRENT" <<'PY' || fail 'Could not activate veri
 import os, sys
 os.replace(sys.argv[1], sys.argv[2])
 PY
-log "Installed patched browse CLI v$VERSION (previous version retained)"
+log "Installed patched browse CLI v$RELEASE (previous version retained)"
