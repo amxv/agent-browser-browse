@@ -35,9 +35,11 @@ def check_architecture(binary: Path, target: str) -> None:
         raise ValueError(f"unsupported target: {target}")
 
 
-def source_metadata(source: Path, tag: str) -> tuple[str, str]:
-    require(bool(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)), "invalid upstream tag")
-    version = tag[1:]
+def source_metadata(source: Path, release_tag: str) -> tuple[str, str]:
+    # A release tag is the upstream tag, optionally with a browse revision (v0.45.0-1).
+    found = re.fullmatch(r"(v([0-9]+\.[0-9]+\.[0-9]+))(?:-[1-9][0-9]{0,2})?", release_tag)
+    require(bool(found), "invalid release tag")
+    tag, version = found.group(1), found.group(2)
     manifest = (source / "cli/Cargo.toml").read_text()
     found = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.M)
     require(bool(found and found.group(1) == version), "tag/manifest version mismatch")
@@ -103,7 +105,7 @@ def main(target: str, tag: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("Usage: package.py TARGET UPSTREAM_TAG (optional UPSTREAM_ROOT)")
+        sys.exit("Usage: package.py TARGET RELEASE_TAG (optional UPSTREAM_ROOT)")
     try:
         main(sys.argv[1], sys.argv[2])
     except (OSError, ValueError, subprocess.SubprocessError) as error:

@@ -19,7 +19,7 @@ All normal CLI commands (`open`, `snapshot`, `click`, `eval`, tabs, state) work 
 - Disables CDP **`Runtime`** right after initialization.
 - Uses a **15-minute idle timeout**.
 
-Explicit CLI options, environment variables and config still take precedence. The wrapper uses the `abb` namespace and an empty config, so no cookies, profiles or account state are selected. These defaults make the browser look more like normal Chrome; they are not a guarantee against detection. Isolated `eval` and full client hints ship in the first release after v0.45.0.
+Explicit CLI options, environment variables and config still take precedence. The wrapper uses the `abb` namespace and an empty config, so no cookies, profiles or account state are selected. These defaults make the browser look more like normal Chrome; they are not a guarantee against detection. Isolated `eval` and full client hints ship from v0.45.0-1.
 
 ## Install or update
 
@@ -32,6 +32,8 @@ cd agent-browser-browse
 bash scripts/install-macos.sh 0.45.0   # Apple Silicon macOS
 bash scripts/install-linux.sh 0.45.0   # Linux x86_64
 ```
+
+A version installs the newest published build of that upstream version. A fix to the patch on an already released upstream version ships as a revision such as `0.45.0-1`, which you can also pass exactly.
 
 Make sure `~/.local/bin` is on your `PATH`. Linux also honors `XDG_DATA_HOME` and `XDG_BIN_HOME`. Windows and Linux ARM64 are not supported.
 

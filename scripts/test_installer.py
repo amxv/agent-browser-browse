@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import platform
@@ -79,12 +80,20 @@ int main(int argc, char **argv) {
         curl = fakebin / "curl"
         curl.write_text(
             "#!/usr/bin/env python3\n"
-            "import os,pathlib,shutil,sys\n"
+            "import os,pathlib,re,shutil,sys\n"
             "args=sys.argv[1:]\n"
             "url=next(a for a in args if a.startswith('https://'))\n"
-            "assert url.startswith('https://github.com/amxv/agent-browser-browse/releases/download/v0.43.0/')\n"
             "dest=args[args.index('--output')+1]\n"
-            "shutil.copyfile(pathlib.Path(os.environ['BROWSE_TEST_DOWNLOAD'])/url.rsplit('/',1)[1],dest)\n"
+            "root=pathlib.Path(os.environ['BROWSE_TEST_DOWNLOAD'])\n"
+            "if url=='https://api.github.com/repos/amxv/agent-browser-browse/releases?per_page=100':\n"
+            "    name='releases.json'\n"
+            "else:\n"
+            "    m=re.fullmatch(r'https://github.com/amxv/agent-browser-browse/releases/download/v(0\\.43\\.0(?:-[0-9]+)?)/([^/]+)',url)\n"
+            "    assert m, url\n"
+            "    (root/'fetched').write_text(m.group(1))\n"
+            "    name=m.group(2)\n"
+            "if not (root/name).exists(): sys.exit(22)\n"
+            "shutil.copyfile(root/name,dest)\n"
         )
         curl.chmod(0o755)
         script_name = "install-macos.sh" if self.macos else "install-linux.sh"
@@ -113,6 +122,11 @@ int main(int argc, char **argv) {
         self.env.pop("BROWSE_TEST_ACTIVE", None)
         self.env.pop("BROWSE_TEST_VERSION", None)
         self.make_archive()
+        self.publish_releases("v0.43.0")
+
+    def publish_releases(self, *tags, draft=()):
+        listing = [{"tag_name": tag, "draft": tag in draft, "prerelease": False} for tag in tags]
+        (self.download / "releases.json").write_text(json.dumps(listing))
 
     def make_archive(self, binary=None, extra=None):
         contents = {
@@ -151,9 +165,9 @@ int main(int argc, char **argv) {
         (self.base / "empty-config.json").write_text('{"custom":"preserve"}\n')
         return target
 
-    def run_install(self, success=True):
+    def run_install(self, success=True, version="0.43.0"):
         result = subprocess.run(
-            ["bash", str(self.script), "0.43.0"], env=self.env,
+            ["bash", str(self.script), version], env=self.env,
             text=True, capture_output=True, timeout=30,
         )
         if success:
@@ -172,6 +186,37 @@ int main(int argc, char **argv) {
         self.assertEqual((old / "agent-browser-browse-native").read_bytes(), old_bytes)
         self.assertEqual((self.base / "empty-config.json").read_text(), '{"custom":"preserve"}\n')
         self.assertEqual(self.wrapper.read_text(), self.wrapper_text)
+
+    def test_explicit_revision_installs_beside_upstream_version(self):
+        old = self.install_existing("0.43.0")
+        self.run_install(version="0.43.0-1")
+        self.assertEqual(self.current.resolve().name, "0.43.0-1")
+        self.assertEqual((self.download / "fetched").read_text(), "0.43.0-1")
+        self.assertEqual((self.current / "UPSTREAM_VERSION").read_text(), "0.43.0\n")
+        self.assertTrue((old / "agent-browser-browse-native").is_file())
+        # An installed revision is a valid current link for the next upgrade.
+        self.run_install(version="0.43.0-2")
+        self.assertEqual(self.current.resolve().name, "0.43.0-2")
+
+    def test_bare_version_installs_newest_published_revision(self):
+        self.publish_releases("v0.44.0", "v0.43.0-3", "v0.43.0-2", "v0.43.0-10", "v0.43.0", "v0.43.0-11", draft=("v0.43.0-11",))
+        self.run_install()
+        self.assertEqual(self.current.resolve().name, "0.43.0-10")
+        self.assertEqual((self.download / "fetched").read_text(), "0.43.0-10")
+
+    def test_unpublished_or_unreachable_release_lookup_keeps_current(self):
+        old = self.install_existing()
+        self.publish_releases("v0.44.0")
+        self.run_install(False)
+        self.assertEqual(self.current.resolve(), old)
+        (self.download / "releases.json").unlink()
+        self.run_install(False)
+        self.assertEqual(self.current.resolve(), old)
+
+    def test_malformed_release_requests_are_rejected(self):
+        for version in ("0.43.0-0", "0.43.0-01", "0.43.0-1000", "0.43.0-beta", "v0.43.0", "0.43.0-1/../x"):
+            self.run_install(False, version=version)
+        self.assertFalse((self.download / "fetched").exists())
 
     def test_first_install_and_repeat_are_idempotent(self):
         self.run_install()
@@ -289,6 +334,10 @@ class PackagingTests(unittest.TestCase):
                 (out / "index.html").write_text("<html>Dashboard</html>")
                 (out / "bundle.js").write_text("console.log('fixture')")
                 self.assertEqual(package.source_metadata(root, "v0.43.0"), ("0.43.0", "a" * 40))
+                self.assertEqual(package.source_metadata(root, "v0.43.0-2"), ("0.43.0", "a" * 40))
+                for invalid in ("v0.43.0-0", "v0.43.0-beta", "0.43.0", "v0.43.0-1000"):
+                    with self.assertRaisesRegex(ValueError, "invalid release tag"):
+                        package.source_metadata(root, invalid)
             with mock.patch.object(package.subprocess, "check_output", side_effect=["a" * 40 + "\n", "b" * 40 + "\n"]):
                 with self.assertRaisesRegex(ValueError, "requested upstream tag"):
                     package.source_metadata(root, "v0.43.0")
