@@ -7,6 +7,7 @@ Every new browse release should meet this bar before it is published as equivale
 | Original | v0.43.0 | [v0.43.0 report](verification-0.43.0.md) (macOS and Linux) |
 | Parity | v0.45.0 as first released | [v0.45.0 parity check](verification-0.45.0.md) |
 | **Current** | v0.45.0 rebuilt with isolated `eval` and full client hints | [Improvements after v0.45.0](verification-0.45.0.md#improvements-after-the-v0450-release) (macOS) |
+| Met | v0.45.1, matching v0.45.0-1 on Chrome 159 | [v0.45.1 check](verification-0.45.1.md) (macOS) |
 
 These are public third-party detectors, so they can change, and results depend on Chrome version, network and session history. Treat a miss as a reason to investigate, not automatic proof that the build regressed. The bar checks against known results. It is not a claim that the browser is undetectable.
 
