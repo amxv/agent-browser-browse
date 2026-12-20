@@ -1,0 +1,25 @@
+# boatparty project configuration. Check this file in.
+# Rust builds for this repo run on the sandbox, never on the Mac.
+# `boatparty run verify vX.Y.Z` runs the Linux CI job for one upstream tag.
+version = 1
+
+[project]
+name = "agent-browser-browse"
+# The Rust and pnpm trees live in the cloned upstream tag, not this repo, so
+# no preset applies; boat's image already has rustup, cargo, Node.js and pnpm.
+presets = []
+
+[sandbox]
+machine = "large"
+
+[run.env]
+CARGO_HOME = "/usr/local/cargo"
+RUSTUP_HOME = "/usr/local/rustup"
+PATH = "/usr/local/cargo/bin:$PATH"
+CARGO_INCREMENTAL = "0"
+
+[run]
+timeout_seconds = 5400
+
+[commands]
+verify = "scripts/verify_upstream.sh"

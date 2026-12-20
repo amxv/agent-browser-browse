@@ -8,11 +8,26 @@ from pathlib import Path
 import sys
 
 
+# While patch() runs, mismatches are collected so one run reports every anchor
+# an upstream release broke. patch() still fails when any anchor missed.
+_failures = None  # list of messages while patch() runs
+
+
+def _mismatch(message: str) -> None:
+    if _failures is None:
+        raise RuntimeError(message)
+    _failures.append(message)
+
+
 def replace_once(path: Path, before: str, after: str) -> None:
+    if not path.is_file():
+        _mismatch(f"Patch target missing: {path}")
+        return
     original = path.read_text()
     count = original.count(before)
     if count != 1:
-        raise RuntimeError(f"Patch mismatch {path}: expected 1 anchor, found {count}: {before[:100]!r}")
+        _mismatch(f"Patch mismatch {path}: expected 1 anchor, found {count}: {before[:100]!r}")
+        return
     path.write_text(original.replace(before, after, 1))
 
 
@@ -23,35 +38,64 @@ def replace_once_across(paths: list[Path], before: str, after: str) -> None:
         if path.is_file():
             matches.extend([path] * path.read_text().count(before))
     if len(matches) != 1:
-        raise RuntimeError(
+        _mismatch(
             f"Patch mismatch across {', '.join(map(str, paths))}: "
             f"expected 1 anchor, found {len(matches)}: {before[:100]!r}"
         )
+        return
     replace_once(matches[0], before, after)
 
 
-def guard_group_cleanup(chrome: Path) -> None:
+def guard_group_cleanup(source: Path) -> None:
     # try_wait(None) proves the direct child has not been reaped. With the
     # exclusive Child handle it will retain its PID even if it now exits.
     # Some or an observation error supplies no authority to signal a group.
-    for signature, child in [
-        ("impl ChromeProcess {\n    pub fn kill(&mut self) {", "self.child"),
-        ("fn terminate_launched_chrome(child: &mut Child) {", "child"),
+    chrome = source / "cli/src/native/cdp/chrome.rs"
+    for path, signature, child in [
+        (chrome, "    pub fn kill(&mut self) {", "self.child"),
+        (chrome, "fn terminate_launched_chrome(child: &mut Child) {", "child"),
+        # v0.45.1 shares one tree kill across Lightpanda, Obscura and WebDriver.
+        (source / "cli/src/native/browser_process.rs",
+         "#[cfg(unix)]\npub(crate) fn kill_process_tree(child: &mut Child) {", "child"),
+        (source / "cli/src/native/bidi/firefox.rs", "pub(crate) fn kill_tree(child: &mut Child) {", "child"),
     ]:
-        replace_once(chrome, signature, signature + f"""
-        if !matches!({child}.try_wait(), Ok(None)) {{
-            return;
-        }}""")
+        replace_once(path, signature, signature + f"""
+    if !matches!({child}.try_wait(), Ok(None)) {{
+        return;
+    }}""")
+    # v0.45.1 kill_and_wait signals the group even after reaping the child.
+    # Without ownership it sends no signal; the signal-0 exit check still runs,
+    # so a retry cannot report a live group as gone.
     replace_once(chrome,
-                 """        // SAFETY: pre_exec runs between fork() and exec() in the child.
-        // setpgid is async-signal-safe.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setpgid(0, 0);
-                Ok(())
-            });
-        }""",
-                 "        cmd.process_group(0);")
+                 """        // A child that already exited is reaped below. Its process group can
+        // still hold helper processes, so the group checks run either way.
+        // `try_wait` errors are not read as "exited".
+        match self.child.try_wait() {
+            Ok(Some(_)) | Ok(None) => {}
+            Err(error) => errors.push(format!("could not check the browser process: {error}")),
+        }
+
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            // SAFETY: the group id comes from our own spawned child.
+""",
+                 """        // Browse build: only a child that is not yet reaped proves the group
+        // ID is still ours, so only then is the group signaled.
+        // `try_wait` errors are not read as "exited".
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let browse_owns_group = match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(error) => {
+                errors.push(format!("could not check the browser process: {error}"));
+                false
+            }
+        };
+
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid.filter(|_| browse_owns_group) {
+            // SAFETY: the group id comes from our own spawned child.
+""")
     anchor = "    #[test]\n    fn test_chrome_process_drop_cleans_temp_dir()"
     regression = Path(__file__).with_name("owned_group_test.rs").read_text()
     replace_once(chrome, anchor, regression + "\n" + anchor)
@@ -60,9 +104,10 @@ def guard_group_cleanup(chrome: Path) -> None:
 def owned_launch(source: Path) -> None:
     """Generic launcher protocol. The caller owns the guardian executable."""
     chrome = source / "cli/src/native/cdp/chrome.rs"
-    guard_group_cleanup(chrome)
+    guard_group_cleanup(source)
     replace_once(chrome, "    let mut cmd = Command::new(chrome_path);", """    let mut cmd = if let Some(launcher) = std::env::var_os("AGENT_BROWSER_OWNED_LAUNCHER") {
         if !std::path::Path::new(&launcher).is_absolute() {
+            cleanup_temp_dir(&temp_user_data_dir);
             return Err("owned launcher requires an absolute executable".into());
         }
         let mut cmd = Command::new(launcher);
@@ -79,6 +124,18 @@ def owned_launch(source: Path) -> None:
 
 
 def patch(source: Path) -> None:
+    global _failures
+    _failures = []
+    try:
+        _patch(source)
+    finally:
+        failures, _failures = _failures, None
+    if failures:
+        raise RuntimeError(f"{len(failures)} patch anchor(s) did not match:\n" + "\n".join(failures))
+    print("Applied Runtime.disable in 4 locations and macOS/Linux browse defaults")
+
+
+def _patch(source: Path) -> None:
     crate = source / "cli" / "Cargo.toml"
     if not crate.exists():
         raise RuntimeError(f"Not an agent-browser Rust source tree: {source}")
@@ -114,7 +171,8 @@ def patch(source: Path) -> None:
     # opt into disabling it; arbitrary page scripts should not open popups.
     replace_once(chrome, '        "--disable-popup-blocking".to_string(),\n', '')
 
-    marker = 'pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {'
+    # v0.45.1 gave launch_chrome a deadline; keep its doc comment attached.
+    marker = '/// Launches Chrome and waits for its DevTools endpoint until `deadline`, which\n'
     helpers = '''// Browse-build defaults. No user profile is selected without an explicit request.
 #[cfg(target_os = "macos")]
 fn browse_default_chrome() -> Option<PathBuf> {
@@ -277,13 +335,46 @@ fn browse_platform_hints() -> Option<(&'static str, String)> {
     None
 }
 
+// A launch has a deadline, so the version probe gets a bound of its own: an
+// executable that hangs on --version yields no user agent instead of a stall.
+#[cfg(target_os = "linux")]
+const BROWSE_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[cfg(target_os = "linux")]
 fn browse_headless_user_agent(chrome_path: &Path) -> Option<String> {
-    let output = std::process::Command::new(chrome_path).arg("--version").output().ok()?;
-    if !output.status.success() { return None; }
-    let major = browse_google_chrome_major(&String::from_utf8_lossy(&output.stdout))?;
+    use std::io::Read as _;
     // Only this architecture is packaged and verified by the fork.
     if !cfg!(target_arch = "x86_64") { return None; }
+    let deadline = std::time::Instant::now() + BROWSE_VERSION_PROBE_TIMEOUT;
+    let mut child = std::process::Command::new(chrome_path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+    let text = receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    if !status.success() { return None; }
+    let major = browse_google_chrome_major(&text?)?;
     Some(format!("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"))
 }
 
@@ -337,8 +428,8 @@ fn browse_headless_user_agent(_chrome_path: &Path) -> Option<String> {
     browse_set_launch_user_agent(browse_launch_ua);
 ''')
     replace_once(chrome,
-        '        match try_launch_chrome(&chrome_path, effective_options) {',
-        '        match try_launch_chrome(&chrome_path, &browse_options) {')
+        '        match try_launch_chrome(&chrome_path, effective_options, budget) {',
+        '        match try_launch_chrome(&chrome_path, &browse_options, budget) {')
 
     # Upstream v0.41.2 moved the constant from daemon.rs to session_settings.
     # Preserve its newer idle-shutdown exemptions and override semantics.
@@ -386,13 +477,16 @@ fn browse_headless_user_agent(_chrome_path: &Path) -> Option<String> {
         '                       an isolated world that shares the DOM but not page globals).\n'
         '                       Must come first, e.g. eval --main-world -b <base64>\n'
         '  -b, --base64         Decode script from base64 (avoids shell escaping issues)\n')
-    replace_once(actions,
-        '    let frame_id = state\n        .active_frame_id\n        .clone()\n        .filter(|_| state.engine == "chrome");\n    let (result, origin) = match frame_id {\n',
-        '    let browse_main_world = cmd.get("mainWorld").and_then(Value::as_bool).unwrap_or(false);\n'
-        '    let frame_id = state\n        .active_frame_id\n        .clone()\n        .filter(|_| state.engine == "chrome");\n    let (result, origin) = match frame_id {\n')
+    # v0.45.1 scopes frames to every CDP engine. Only Chrome gets the isolated
+    # world; Lightpanda and Obscura keep upstream evaluation.
+    frame_filter = ('    let frame_id = state\n        .active_frame_id\n        .clone()\n'
+                    '        .filter(|_| state.supports_frame_scope());\n    let (result, origin) = match frame_id {\n')
+    replace_once(actions, frame_filter,
+        '    let browse_isolated = !cmd.get("mainWorld").and_then(Value::as_bool).unwrap_or(false)\n'
+        '        && engine_has_chrome_extensions(&state.engine);\n' + frame_filter)
     replace_once(actions,
         '            let result = if host.is_dedicated_session {\n',
-        '''            let result = if !browse_main_world {
+        '''            let result = if browse_isolated {
                 let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
                 let context =
                     super::element::create_frame_isolated_world(&mgr.client, &host.session_id, &frame_id)
@@ -403,10 +497,10 @@ fn browse_headless_user_agent(_chrome_path: &Path) -> Option<String> {
 ''')
     replace_once(actions,
         '            let result = mgr.evaluate_remote_object(script).await?;\n            let url = mgr.get_url().await.unwrap_or_default();\n',
-        '''            let result = if browse_main_world || state.engine != "chrome" {
-                mgr.evaluate_remote_object(script).await?
-            } else {
+        '''            let result = if browse_isolated {
                 browse_isolated_evaluate(mgr, script).await?
+            } else {
+                mgr.evaluate_remote_object(script).await?
             };
             let url = mgr.get_url().await.unwrap_or_default();
 ''')
@@ -462,6 +556,28 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
         assert!(browse_user_agent_metadata(ua, "158.0.8127", hints()).is_none());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_browse_version_probe_is_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let quick = script("quick", "echo 'Google Chrome 158.0.8127.37'");
+        let hung = script("hung", "echo 'Google Chrome 158.0.8127.37'; exec sleep 60");
+        if cfg!(target_arch = "x86_64") {
+            let ua = browse_headless_user_agent(&quick).unwrap();
+            assert!(ua.contains("Chrome/158.0.0.0 "), "{ua}");
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(browse_headless_user_agent(&hung), None);
+        assert!(start.elapsed() < BROWSE_VERSION_PROBE_TIMEOUT + Duration::from_secs(2));
+    }
+
     #[test]
     fn test_browse_google_chrome_version_validation() {
         assert_eq!(browse_google_chrome_major("Google Chrome 157.0.8103.39 "), Some(157));
@@ -473,8 +589,6 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
     }
 '''
     replace_once(chrome, 'mod tests {\n    use super::*;', 'mod tests {\n    use super::*;' + tests)
-
-    print("Applied Runtime.disable in 4 locations and macOS/Linux browse defaults")
 
 
 if __name__ == '__main__':

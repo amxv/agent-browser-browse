@@ -116,3 +116,32 @@ jobs:
               --title "Browse build ${RELEASE_TAG#v} (macOS ARM64 and Linux x86_64)" \
               --notes 'Unofficial patched agent-browser with stable Chrome defaults, version-aware headless user-agent, Runtime.disable after initialization, and a 15-minute idle timeout. Includes the upstream dashboard. No bot-detection guarantees; console/page-error streaming is limited. See README for measured platform results and limitations.'
           fi
+
+  # A failing scheduled run (usually an upstream release the patch no longer
+  # fits) opens one issue, so it is not missed between runs. Recovery closes it.
+  report:
+    needs: [check, build, publish]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open or close the release-failure issue
+        run: |
+          set -euo pipefail
+          title='Scheduled release is failing'
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [[ "$FAILED" == true && -z "$number" ]]; then
+            gh issue create --title "$title" --body "The scheduled release failed for upstream ${TAG:-an unknown tag}: $RUN_URL
+
+          When the patch step failed, update scripts/patch_upstream.py for the new upstream release (see AGENTS.md, CI and releases). This issue closes on the next successful scheduled run."
+          elif [[ "$FAILED" != true && -n "$number" ]]; then
+            gh issue close "$number" --comment "Recovered: $RUN_URL"
+          fi
