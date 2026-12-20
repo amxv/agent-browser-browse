@@ -7,7 +7,7 @@ Every new browse release should meet this bar before it is published as equivale
 | Original | v0.43.0 | [v0.43.0 report](verification-0.43.0.md) (macOS and Linux) |
 | Parity | v0.45.0 as first released | [v0.45.0 parity check](verification-0.45.0.md) |
 | **Current** | v0.45.0 rebuilt with isolated `eval` and full client hints | [Improvements after v0.45.0](verification-0.45.0.md#improvements-after-the-v0450-release) (macOS) |
-| Met | v0.45.1, matching v0.45.0-1 on Chrome 159 | [v0.45.1 check](verification-0.45.1.md) (macOS) |
+| Met | v0.45.1, matching v0.45.0-1 | [v0.45.1 check](verification-0.45.1.md) (macOS on Chrome 159, Linux on Chrome 158) |
 
 These are public third-party detectors, so they can change, and results depend on Chrome version, network and session history. Treat a miss as a reason to investigate, not automatic proof that the build regressed. The bar checks against known results. It is not a claim that the browser is undetectable.
 
@@ -55,7 +55,7 @@ Results are for the default headless configuration, with no extra browser argume
 | # | Target | Required result (macOS) | Linux difference |
 | --- | --- | --- | --- |
 | 1 | [SannySoft](https://bot.sannysoft.com/) | 0 failed result cells | At most 1, the SwiftShader WebGL renderer cell |
-| 2 | [Rebrowser](https://bot-detector.rebrowser.net/), before deliberate calls | 0 red, 0 yellow (16 green, 4 gray) | `headless` yellow allowed. `useragent` yellow tolerated until Linux is re-measured with the client-hint fix |
+| 2 | [Rebrowser](https://bot-detector.rebrowser.net/), before deliberate calls | 0 red, 0 yellow (16 green, 4 gray) | `headless` yellow allowed |
 | 3 | Rebrowser, after `--exercise-rebrowser` calls | 0 red, 0 yellow. `runtimeEnableLeak`, `navigatorWebdriver`, `useragent`, `workerConsistency` and `popupBlocking` are green. `dummyFn`, `sourceUrlLeak`, `mainWorldExecution` and `exposeFunctionLeak` stay gray (untriggered) because the probes run in the isolated world | Same as row 2 |
 | 4 | [DeviceAndBrowserInfo](https://deviceandbrowserinfo.com/are_you_a_bot) | `isBot: false`, 0 true signals (both CDP fields false) | Same |
 | 5 | [ScrapingCourse Cloudflare demo](https://www.scrapingcourse.com/cloudflare-challenge) | Challenge-success content reached | Same |
