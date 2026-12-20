@@ -47,6 +47,7 @@ jobs:
           version = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
           assert version and version.group(1) == os.environ['UPSTREAM_TAG'][1:], 'tag/manifest mismatch'
           PY
+          rustfmt --edition 2021 --check scripts/browse.rs
           python3 scripts/patch_upstream.py upstream
           cargo fmt --manifest-path upstream/cli/Cargo.toml --all
           cargo fmt --manifest-path upstream/cli/Cargo.toml --all -- --check

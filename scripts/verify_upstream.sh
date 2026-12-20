@@ -23,6 +23,7 @@ grep -q "^version = \"${tag#v}\"" "$tree/cli/Cargo.toml" || { echo "tag/manifest
 
 cd "$repo"
 command -v rustfmt >/dev/null || rustup component add rustfmt
+rustfmt --edition 2021 --check scripts/browse.rs
 python3 scripts/patch_upstream.py "$tree"
 cargo fmt --manifest-path "$tree/cli/Cargo.toml" --all
 cargo fmt --manifest-path "$tree/cli/Cargo.toml" --all -- --check

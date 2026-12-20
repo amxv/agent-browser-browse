@@ -4,7 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from patch_upstream import patch, replace_once_across
+from patch_upstream import (BROWSE_MODULE, check_reviewed_sites, non_test_source, patch,
+                            patch_digest, replace_once_across)
 
 
 OLD = "pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60 * 60 * 1000;"
@@ -56,12 +57,13 @@ class FailClosedTests(unittest.TestCase):
             (root / "cli/src/native").mkdir(parents=True)
             (root / "cli/Cargo.toml").write_text("[package]\n")
             (root / "cli/src/main.rs").write_text("// refactored\n")
-            with self.assertRaisesRegex(RuntimeError, r"patch anchor\(s\) did not match") as caught:
+            with self.assertRaisesRegex(RuntimeError, r"patch check\(s\) failed") as caught:
                 patch(root)
             lines = str(caught.exception).splitlines()[1:]
             self.assertGreater(len(lines), 10)
             self.assertTrue(any("cli/src/main.rs: expected 1 anchor, found 0" in line for line in lines))
             self.assertTrue(any("Patch target missing" in line for line in lines))
+            self.assertTrue(any("Unreviewed upstream sites for '\"Runtime.enable\"'" in line for line in lines))
 
     def test_outside_patch_a_mismatch_raises_at_once(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -69,6 +71,47 @@ class FailClosedTests(unittest.TestCase):
             path.write_text("// refactored")
             with self.assertRaisesRegex(RuntimeError, "expected 1 anchor, found 0"):
                 replace_once_across([path], OLD, NEW)
+
+
+class ReviewedSiteTests(unittest.TestCase):
+    def test_test_only_items_are_not_counted(self):
+        source = "\n".join([
+            'fn real() { send("Runtime.enable"); }',
+            "#[cfg(test)]",
+            "mod tests {",
+            '    fn fake() { send("Runtime.enable"); }',
+            "}",
+            "impl X {",
+            "    #[cfg(all(test, unix))]",
+            "    pub fn for_test() {",
+            '        send("Runtime.enable");',
+            "    }",
+            "}",
+            "#[cfg(test)]",
+            "mod extra;",
+            'fn tail() { send("Runtime.enable"); }',
+        ])
+        kept = non_test_source(source)
+        self.assertEqual(kept.count('"Runtime.enable"'), 2)
+        self.assertIn("fn tail()", kept)
+
+    def test_a_new_upstream_site_fails_with_its_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native = root / "cli/src/native"
+            native.mkdir(parents=True)
+            (native / "browser.rs").write_text('send("Runtime.enable");\n')
+            (native / "fresh.rs").write_text('send("Runtime.enable");\n#[cfg(test)]\nmod tests {\n    x("Runtime.enable");\n}\n')
+            (native / "tests.rs").write_text('send("Runtime.enable");\n')
+            reviewed = {'"Runtime.enable"': ({"native/browser.rs": 1}, "needs Runtime.disable")}
+            with self.assertRaisesRegex(RuntimeError, r"native/fresh.rs 0 -> 1\. Review them \(needs Runtime.disable\)"):
+                check_reviewed_sites(root, reviewed)
+            (native / "fresh.rs").unlink()
+            check_reviewed_sites(root, reviewed)
+
+    def test_package_digest_covers_the_browse_module(self):
+        self.assertTrue(BROWSE_MODULE.is_file())
+        self.assertRegex(patch_digest(), r"^[0-9a-f]{64}$")
 
 
 class PatchedSourceTests(unittest.TestCase):
@@ -99,29 +142,30 @@ class PatchedSourceTests(unittest.TestCase):
             if name == "browser.rs":
                 self.assertIn(" ".join([call("Page.enable"), *calls]), normalized)
 
-        chrome = (root / "native/cdp/chrome.rs").read_text()
-        self.assertRegex(chrome, r"browse_default_chrome\(\)\s*\.or_else\(find_chrome\)")
-        for preserved in [
-            "let mut browse_options = effective_options.clone();",
-            "browse_options.effectively_headless()",
-            "browse_options.user_agent.is_none()",
-            "try_launch_chrome(&chrome_path, &browse_options, budget)",
-        ]:
-            self.assertIn(preserved, chrome)
-        self.assertIn("browse_set_launch_user_agent(browse_launch_ua);", chrome)
-        self.assertIn("const BROWSE_VERSION_PROBE_TIMEOUT: Duration", chrome)
-        self.assertIn("fn test_browse_version_probe_is_bounded()", chrome)
+        native = root / "native"
+        self.assertEqual((native / "browse.rs").read_text(), BROWSE_MODULE.read_text())
+        self.assertIn("pub(crate) mod browse;", (native / "mod.rs").read_text())
 
-        browser = " ".join((root / "native/browser.rs").read_text().split())
-        self.assertEqual(browser.count("super::cdp::chrome::browse_user_agent_override(&self.client)"), 2)
+        chrome = (native / "cdp/chrome.rs").read_text()
+        self.assertRegex(chrome, r"crate::native::browse::default_chrome\(\)\s*\.or_else\(find_chrome\)")
+        self.assertRegex(chrome, r"let browse_options =\s*crate::native::browse::launch_options\(effective_options, &chrome_path\);")
+        self.assertIn("try_launch_chrome(&chrome_path, &browse_options, budget)", chrome)
+        self.assertNotIn('"--disable-popup-blocking".to_string(),', chrome)
+        self.assertRegex(chrome, r"let mut cmd = match crate::native::browse::chrome_command\(chrome_path\)")
 
-        commands = (root / "commands.rs").read_text()
-        self.assertIn('rest.first() == Some(&"--main-world")', commands)
+        browser = " ".join((native / "browser.rs").read_text().split())
+        for session in ["Some(session_id)", "None"]:
+            self.assertIn(f"super::browse::restore_client_hints(&self.client, {session}).await;", browser)
+
+        commands = " ".join((root / "commands.rs").read_text().split())
+        self.assertIn("let (browse_main_world, rest) = crate::native::browse::take_main_world_flag(&rest);", commands)
         self.assertIn('browse_cmd["mainWorld"] = json!(true);', commands)
-        actions = " ".join((root / "native/actions.rs").read_text().split())
-        self.assertIn("browse_isolated_evaluate(mgr, script)", actions)
-        self.assertIn("&& engine_has_chrome_extensions(&state.engine);", actions)
+        actions = " ".join((native / "actions.rs").read_text().split())
+        self.assertIn("let browse_isolated = super::browse::wants_isolated_eval(cmd, &state.engine);", actions)
         self.assertEqual(actions.count("let result = if browse_isolated {"), 2)
+        self.assertIn("super::browse::isolated_evaluate(mgr, script)", actions)
+        self.assertIn("super::browse::isolated_evaluate_in_frame(", actions)
+        self.assertIn("native::browse::owned_launch_protocol_probe()", (root / "main.rs").read_text())
 
         # Process-group cleanup signals only while the direct child is unreaped.
         guard = "if !matches!(child.try_wait(), Ok(None)) { return; }"
@@ -130,14 +174,10 @@ class PatchedSourceTests(unittest.TestCase):
                       chrome_flat)
         self.assertIn("fn terminate_launched_chrome(child: &mut Child) { " + guard, chrome_flat)
         self.assertIn("if let Some(pgid) = self.pgid.filter(|_| browse_owns_group) {", chrome)
-        self.assertIn("fn reaped_chrome_process_kill_and_wait_cannot_signal_a_reused_group_id()", chrome)
-        for name, signature in [("native/browser_process.rs", "pub(crate) fn kill_process_tree(child: &mut Child) {"),
-                                ("native/bidi/firefox.rs", "pub(crate) fn kill_tree(child: &mut Child) {")]:
-            flat = " ".join((root / name).read_text().split())
+        for name, signature in [("browser_process.rs", "pub(crate) fn kill_process_tree(child: &mut Child) {"),
+                                ("bidi/firefox.rs", "pub(crate) fn kill_tree(child: &mut Child) {")]:
+            flat = " ".join((native / name).read_text().split())
             self.assertIn(signature + " " + guard, flat, name)
-        self.assertIn('std::env::var_os("AGENT_BROWSER_OWNED_LAUNCHER")', chrome)
-        self.assertIn('println!("owned-launch-v1");', (root / "main.rs").read_text())
-
 
 if __name__ == "__main__":
     unittest.main()
