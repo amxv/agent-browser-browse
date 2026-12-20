@@ -52,6 +52,7 @@ Always close the sessions you open, and don't run `close --all` on a shared mach
 
 Each release is checked against a fixed set of public bot-detection pages, covering SannySoft, Rebrowser, Fingerprint, BrowserScan, Cloudflare, Turnstile, reCAPTCHA, TLS and more. The [detector release bar](docs/detector-release-bar.md) lists every test, the result a release must reach, and the failures already accepted as limitations.
 
+- [v0.45.1 check](docs/verification-0.45.1.md) (macOS): meets the release bar on Chrome 159 and matches v0.45.0-1 on every test.
 - [v0.45.0 parity check](docs/verification-0.45.0.md) (macOS): matched v0.43.0 on every test. The [improvements after v0.45.0](docs/verification-0.45.0.md#improvements-after-the-v0450-release) clear every remaining Rebrowser warning.
 - [v0.43.0 verification report](docs/verification-0.43.0.md) (macOS and Linux): the full baseline, including limitations and experiments.
 
