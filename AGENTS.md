@@ -9,7 +9,8 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
 | Path | Purpose |
 | --- | --- |
 | `UPSTREAM_VERSION` | Upstream version that PR and manual CI verify against. Scheduled releases track upstream on their own. |
-| `scripts/patch_upstream.py` | Strict, fail-closed patch of an upstream checkout. It is the single source of every browse behavior. |
+| `scripts/browse.rs` | The browse behaviors as one Rust module, with its tests. The patch copies it into the tag as `cli/src/native/browse.rs`. |
+| `scripts/patch_upstream.py` | Strict, fail-closed patch of an upstream checkout: checks the reviewed upstream call sites, installs `browse.rs` and adds the small hooks that call it. |
 | `scripts/test_patch_upstream.py`, `scripts/test_installer.py` | Python regressions. Set `PATCHED_UPSTREAM_ROOT` to also assert on a patched checkout. |
 | `scripts/run_upstream_tests.py` | Runs upstream's Rust tests in isolation. |
 | `scripts/smoke.py` | Loopback browser smoke test against a built binary. |
@@ -22,8 +23,10 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
 
 ## Patch rules
 
+- Logic goes in `scripts/browse.rs`; edits to upstream files stay small hooks into it (a call, a guard line, a removed argument). The module is compiled and tested only inside a patched tag, so check it with `boatparty run verify vX.Y.Z` or CI, and keep it `rustfmt`-clean (CI runs `rustfmt --check` on it).
 - Every anchor must match **exactly once**. A missing or duplicated anchor fails the build, so a partially patched executable is never published. Don't loosen an anchor to make it match. Read the upstream change and update the patch on purpose.
-- One run lists every anchor an upstream release broke (`FAIL CLOSED: N patch anchor(s) did not match`), so fix them together. Anchors that insert after an earlier patch can show up as follow-on misses.
+- Anchors catch upstream code that changed or disappeared. `REVIEWED_SITES` in `patch_upstream.py` catches code upstream **added**: for each pattern a browse behavior depends on (`Runtime.enable`, target attach, user-agent overrides, Chrome launch and spawn, evaluate paths, process-group signals), it pins the per-file count in the pristine tag's non-test code. A changed count fails the patch with the files and the reason. Review each new site, patch it if it needs a hook, then update the count. Test code is excluded by rustfmt layout (items behind `#[cfg(test)]` or `#[cfg(all(test, ...))]`, and `tests.rs`-style files).
+- One run lists every anchor and site count an upstream release broke (`FAIL CLOSED: N patch check(s) failed`), so fix them together. Anchors that insert after an earlier patch can show up as follow-on misses.
 - `replace_once_across` exists only for reviewed upstream moves, for example the idle-timeout constant moving from `native/daemon.rs` to `session_settings/running.rs` in v0.41.2.
 - The patch makes these changes, and each should have a regression in `test_patch_upstream.py` and/or `smoke.py`:
   - `Runtime.disable` immediately after `Runtime.enable` in four initialization paths: two in `browser.rs` (anchored on the preceding `Page.enable` since v0.45.0), plus `actions.rs` and `state.rs`.
@@ -35,10 +38,11 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
   - Client hints restored for that user agent. Chrome blanks the high-entropy hints whenever `--user-agent` is set, so `prepare_domains` and `enable_domains_direct` send `Emulation.setUserAgentOverride` with full metadata. The full version comes from `Browser.getVersion` (the running browser, not the installed bundle), and the brand list from a port of Chromium's GREASE algorithm. Cross-origin iframes get it through `prepare_domains`, and dedicated workers inherit it. Explicit user agents skip it.
   - `eval` runs in a fresh isolated world (`Page.createIsolatedWorld`) on the main frame or the selected frame; `eval --main-world` (first argument) keeps upstream's page-world evaluation. Other engines keep upstream behavior.
   - 15-minute `DEFAULT_IDLE_TIMEOUT_MS`.
-  - Process-group cleanup signals a group only while the direct child is not yet reaped (`try_wait` returns `Ok(None)`), so a stale group ID can never kill an unrelated process. This covers `ChromeProcess::kill`, `terminate_launched_chrome`, `browser_process::kill_process_tree` (Lightpanda, Obscura, WebDriver) and Firefox's `kill_tree`. `ChromeProcess::kill_and_wait` skips the SIGKILL for a reaped child but still runs its signal-0 exit check. Regression: `scripts/owned_group_test.rs`.
+  - Process-group cleanup signals a group only while the direct child is not yet reaped (`try_wait` returns `Ok(None)`), so a stale group ID can never kill an unrelated process. This covers `ChromeProcess::kill`, `terminate_launched_chrome`, `browser_process::kill_process_tree` (Lightpanda, Obscura, WebDriver) and Firefox's `kill_tree`. `ChromeProcess::kill_and_wait` skips the SIGKILL for a reaped child but still runs its signal-0 exit check. Regression: the `reaped_chrome_process_*` tests in `browse.rs`.
   - Owned launcher hook: with `AGENT_BROWSER_OWNED_LAUNCHER` (an absolute path) Chrome is spawned as `<launcher> --private-slingring-launch-proxy <chrome>`, and `agent-browser --owned-launch-protocol` prints `owned-launch-v1`.
 - v0.45.1 note: `launch_chrome` gained a deadline, frame scope extends to every CDP engine (`supports_frame_scope`), and upstream's own pre-exec `setpgid` now fails the spawn on error, so the patch no longer replaces it. Isolated eval stays Chrome-only through `engine_has_chrome_extensions`.
 - v0.45.0 note: upstream's `frame_execution_context` cycles `Runtime.disable` then `Runtime.enable` and leaves Runtime on. Default isolated eval no longer uses it; only `eval --main-world` inside a selected same-process iframe still does.
+- Packages record `PATCH_SHA256`, a digest over `patch_upstream.py` and `browse.rs` (`patch_digest()`).
 - The wrapper sets `AGENT_BROWSER_NAMESPACE=abb` (short because of macOS socket-path limits) and an empty config.
 
 ## Build and test locally

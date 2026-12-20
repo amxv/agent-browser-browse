@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Validate and package a Mac ARM64 or Linux x86_64 build with provenance."""
 import gzip
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -11,6 +10,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+from patch_upstream import patch_digest
 
 
 def require(condition: bool, message: str) -> None:
@@ -86,8 +87,7 @@ def main(target: str, tag: str) -> None:
         shutil.copyfile(source / "LICENSE", package / "LICENSE.upstream")
         (package / "UPSTREAM_VERSION").write_text(version + "\n")
         (package / "UPSTREAM_COMMIT").write_text(commit + "\n")
-        patch = Path(__file__).with_name("patch_upstream.py")
-        (package / "PATCH_SHA256").write_text(hashlib.sha256(patch.read_bytes()).hexdigest() + "\n")
+        (package / "PATCH_SHA256").write_text(patch_digest() + "\n")
         pending = temporary / "archive.tar.gz"
         with pending.open("wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:

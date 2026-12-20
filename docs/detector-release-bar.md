@@ -81,9 +81,9 @@ These are part of the bar. A release does not need to fix them, but it must not 
 
 ## Where regressions usually come from
 
-Most upstream changes that would break the bar affect the patched behaviors in `scripts/patch_upstream.py`. Check these first:
+Most upstream changes that would break the bar affect the browse behaviors in `scripts/browse.rs` and the hooks `scripts/patch_upstream.py` adds. The patch's `REVIEWED_SITES` check fails when upstream adds a `Runtime.enable` call, a target-attach or user-agent-override site, a Chrome launch or spawn path, or an evaluate path, so most of the items below now stop the build until someone reviews them. Check these first:
 
-- **New `Runtime.enable` calls** that are not followed by `Runtime.disable`. These turn Rebrowser's `runtimeEnableLeak` red. Run `grep -rn '"Runtime.enable"' cli/src` and review every non-test hit.
+- **New `Runtime.enable` calls** that are not followed by `Runtime.disable`. These turn Rebrowser's `runtimeEnableLeak` red. The `REVIEWED_SITES` check names the file of every new call.
 - **Eval path changes** in `handle_evaluate` (`actions.rs`) or the `eval` parser (`commands.rs`) that bypass the isolated world. Rebrowser's `mainWorldExecution` turns red.
 - **Launch argument changes** in `cli/src/native/cdp/chrome.rs` `build_chrome_args`: new flags, `--disable-popup-blocking`, screen and window size, `--enable-features` merging.
 - **Browser discovery or headless changes** that bypass the stable-Chrome preference or the startup user-agent injection.
