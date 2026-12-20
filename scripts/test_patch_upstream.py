@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from patch_upstream import replace_once_across
+from patch_upstream import patch, replace_once_across
 
 
 OLD = "pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60 * 60 * 1000;"
@@ -49,6 +49,28 @@ class TimeoutPatchTests(unittest.TestCase):
         self.assertEqual(self.running.read_text(), OLD)
 
 
+class FailClosedTests(unittest.TestCase):
+    def test_every_mismatch_is_reported_and_patch_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "cli/src/native").mkdir(parents=True)
+            (root / "cli/Cargo.toml").write_text("[package]\n")
+            (root / "cli/src/main.rs").write_text("// refactored\n")
+            with self.assertRaisesRegex(RuntimeError, r"patch anchor\(s\) did not match") as caught:
+                patch(root)
+            lines = str(caught.exception).splitlines()[1:]
+            self.assertGreater(len(lines), 10)
+            self.assertTrue(any("cli/src/main.rs: expected 1 anchor, found 0" in line for line in lines))
+            self.assertTrue(any("Patch target missing" in line for line in lines))
+
+    def test_outside_patch_a_mismatch_raises_at_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "a.rs"
+            path.write_text("// refactored")
+            with self.assertRaisesRegex(RuntimeError, "expected 1 anchor, found 0"):
+                replace_once_across([path], OLD, NEW)
+
+
 class PatchedSourceTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PATCHED_UPSTREAM_ROOT"), "No patched tree")
     def test_expected_patches_remain_present(self):
@@ -83,10 +105,12 @@ class PatchedSourceTests(unittest.TestCase):
             "let mut browse_options = effective_options.clone();",
             "browse_options.effectively_headless()",
             "browse_options.user_agent.is_none()",
-            "try_launch_chrome(&chrome_path, &browse_options)",
+            "try_launch_chrome(&chrome_path, &browse_options, budget)",
         ]:
             self.assertIn(preserved, chrome)
         self.assertIn("browse_set_launch_user_agent(browse_launch_ua);", chrome)
+        self.assertIn("const BROWSE_VERSION_PROBE_TIMEOUT: Duration", chrome)
+        self.assertIn("fn test_browse_version_probe_is_bounded()", chrome)
 
         browser = " ".join((root / "native/browser.rs").read_text().split())
         self.assertEqual(browser.count("super::cdp::chrome::browse_user_agent_override(&self.client)"), 2)
@@ -96,7 +120,23 @@ class PatchedSourceTests(unittest.TestCase):
         self.assertIn('browse_cmd["mainWorld"] = json!(true);', commands)
         actions = " ".join((root / "native/actions.rs").read_text().split())
         self.assertIn("browse_isolated_evaluate(mgr, script)", actions)
-        self.assertIn("let result = if !browse_main_world {", actions)
+        self.assertIn("&& engine_has_chrome_extensions(&state.engine);", actions)
+        self.assertEqual(actions.count("let result = if browse_isolated {"), 2)
+
+        # Process-group cleanup signals only while the direct child is unreaped.
+        guard = "if !matches!(child.try_wait(), Ok(None)) { return; }"
+        chrome_flat = " ".join(chrome.split())
+        self.assertIn("pub fn kill(&mut self) { if !matches!(self.child.try_wait(), Ok(None)) { return; }",
+                      chrome_flat)
+        self.assertIn("fn terminate_launched_chrome(child: &mut Child) { " + guard, chrome_flat)
+        self.assertIn("if let Some(pgid) = self.pgid.filter(|_| browse_owns_group) {", chrome)
+        self.assertIn("fn reaped_chrome_process_kill_and_wait_cannot_signal_a_reused_group_id()", chrome)
+        for name, signature in [("native/browser_process.rs", "pub(crate) fn kill_process_tree(child: &mut Child) {"),
+                                ("native/bidi/firefox.rs", "pub(crate) fn kill_tree(child: &mut Child) {")]:
+            flat = " ".join((root / name).read_text().split())
+            self.assertIn(signature + " " + guard, flat, name)
+        self.assertIn('std::env::var_os("AGENT_BROWSER_OWNED_LAUNCHER")', chrome)
+        self.assertIn('println!("owned-launch-v1");', (root / "main.rs").read_text())
 
 
 if __name__ == "__main__":

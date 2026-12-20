@@ -13,6 +13,7 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
 | `scripts/test_patch_upstream.py`, `scripts/test_installer.py` | Python regressions. Set `PATCHED_UPSTREAM_ROOT` to also assert on a patched checkout. |
 | `scripts/run_upstream_tests.py` | Runs upstream's Rust tests in isolation. |
 | `scripts/smoke.py` | Loopback browser smoke test against a built binary. |
+| `scripts/verify_upstream.sh`, `boatparty.toml` | The Linux CI build job for one tag, runnable on a boatparty sandbox: `boatparty run verify vX.Y.Z`. |
 | `scripts/package.py`, `scripts/merge_sums.py` | Package one platform and merge `SHA256SUMS` across platforms. |
 | `scripts/install-macos.sh`, `scripts/install-linux.sh` | User installers. |
 | `scripts/check_detectors.py`, `scripts/compare_detectors.py` | Public bot-detector harness and the comparison against the release bar. |
@@ -22,6 +23,7 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
 ## Patch rules
 
 - Every anchor must match **exactly once**. A missing or duplicated anchor fails the build, so a partially patched executable is never published. Don't loosen an anchor to make it match. Read the upstream change and update the patch on purpose.
+- One run lists every anchor an upstream release broke (`FAIL CLOSED: N patch anchor(s) did not match`), so fix them together. Anchors that insert after an earlier patch can show up as follow-on misses.
 - `replace_once_across` exists only for reviewed upstream moves, for example the idle-timeout constant moving from `native/daemon.rs` to `session_settings/running.rs` in v0.41.2.
 - The patch makes these changes, and each should have a regression in `test_patch_upstream.py` and/or `smoke.py`:
   - `Runtime.disable` immediately after `Runtime.enable` in four initialization paths: two in `browser.rs` (anchored on the preceding `Page.enable` since v0.45.0), plus `actions.rs` and `state.rs`.
@@ -33,13 +35,16 @@ This repo holds no upstream source. It patches an exact upstream [agent-browser]
   - Client hints restored for that user agent. Chrome blanks the high-entropy hints whenever `--user-agent` is set, so `prepare_domains` and `enable_domains_direct` send `Emulation.setUserAgentOverride` with full metadata. The full version comes from `Browser.getVersion` (the running browser, not the installed bundle), and the brand list from a port of Chromium's GREASE algorithm. Cross-origin iframes get it through `prepare_domains`, and dedicated workers inherit it. Explicit user agents skip it.
   - `eval` runs in a fresh isolated world (`Page.createIsolatedWorld`) on the main frame or the selected frame; `eval --main-world` (first argument) keeps upstream's page-world evaluation. Other engines keep upstream behavior.
   - 15-minute `DEFAULT_IDLE_TIMEOUT_MS`.
+  - Process-group cleanup signals a group only while the direct child is not yet reaped (`try_wait` returns `Ok(None)`), so a stale group ID can never kill an unrelated process. This covers `ChromeProcess::kill`, `terminate_launched_chrome`, `browser_process::kill_process_tree` (Lightpanda, Obscura, WebDriver) and Firefox's `kill_tree`. `ChromeProcess::kill_and_wait` skips the SIGKILL for a reaped child but still runs its signal-0 exit check. Regression: `scripts/owned_group_test.rs`.
+  - Owned launcher hook: with `AGENT_BROWSER_OWNED_LAUNCHER` (an absolute path) Chrome is spawned as `<launcher> --private-slingring-launch-proxy <chrome>`, and `agent-browser --owned-launch-protocol` prints `owned-launch-v1`.
+- v0.45.1 note: `launch_chrome` gained a deadline, frame scope extends to every CDP engine (`supports_frame_scope`), and upstream's own pre-exec `setpgid` now fails the spawn on error, so the patch no longer replaces it. Isolated eval stays Chrome-only through `engine_has_chrome_extensions`.
 - v0.45.0 note: upstream's `frame_execution_context` cycles `Runtime.disable` then `Runtime.enable` and leaves Runtime on. Default isolated eval no longer uses it; only `eval --main-world` inside a selected same-process iframe still does.
 - The wrapper sets `AGENT_BROWSER_NAMESPACE=abb` (short because of macOS socket-path limits) and an empty config.
 
 ## Build and test locally
 
 ```bash
-VERSION=0.45.0
+VERSION=0.45.1
 git clone --depth 1 --branch "v$VERSION" https://github.com/vercel-labs/agent-browser.git upstream
 python3 scripts/patch_upstream.py upstream
 PATCHED_UPSTREAM_ROOT="$PWD/upstream" python3 -m unittest discover -s scripts -p 'test_*.py' -v
@@ -55,6 +60,7 @@ python3 scripts/package.py darwin-arm64 "v$VERSION"   # or linux-x86_64 on the L
 ```
 
 - To build another version, clone it into a scratch directory instead of reusing `upstream/`, which may hold an older patched tree.
+- `boatparty run verify vX.Y.Z` runs these steps (through the smoke test, without packaging) on a Linux sandbox instead of this machine. It keeps the tag's tree in `target/verify/<tag>` on the sandbox, so reruns rebuild incrementally, and installs stable Chrome for the smoke test when it is missing. CI still covers macOS.
 - `run_upstream_tests.py` uses a temporary empty config, strips inherited `AGENT_BROWSER_*` variables, and runs tests serially (`--test-threads=1`) with the `ci` profile, because some upstream tests mutate process-wide environment variables. Without it, the user's saved executable path or idle timeout makes tests fail.
 - The `ci` profile build takes about 4–5 minutes on the Mac. Full Rust test runs have hit memory pressure before; keep `--jobs` low.
 - `smoke.py` uses only an owned loopback fixture and closes its own sessions.
@@ -63,7 +69,7 @@ python3 scripts/package.py darwin-arm64 "v$VERSION"   # or linux-x86_64 on the L
 
 - `.github/workflows/build.yml` is shared by PR/manual CI (`ci.yml`, which runs on PRs touching `scripts/**`, workflows or `UPSTREAM_VERSION`) and by releases. It clones the tag, checks the Cargo version, patches, builds the dashboard and CLI, runs the Python and Rust tests and smoke, and packages. Mac binaries are ad-hoc signed. Packages record the upstream license, version, commit and patch-script SHA-256.
 - `.github/workflows/release.yml` runs every six hours. It finds upstream's latest stable tag, builds any platform asset missing from our release with that tag, and publishes or uploads it with a merged `SHA256SUMS`. A hosted build takes about 40 minutes.
-- When upstream ships a version the patch can't handle, the scheduled run fails at the patch step. Fix `patch_upstream.py` (and its tests), bump `UPSTREAM_VERSION`, and merge through a PR so `ci.yml` verifies it. Then trigger the release instead of waiting for the schedule:
+- When upstream ships a version the patch can't handle, the scheduled run fails at the patch step and its `report` job opens a "Scheduled release is failing" issue (one at a time; the next successful scheduled run closes it). Fix `patch_upstream.py` (and its tests), bump `UPSTREAM_VERSION`, and merge through a PR so `ci.yml` verifies it. Then trigger the release instead of waiting for the schedule:
 
   ```bash
   gh workflow run release.yml --ref main -f upstream_tag=vX.Y.Z

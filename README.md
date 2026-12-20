@@ -29,8 +29,8 @@ Install stable Google Chrome first. The installers need Bash, Python 3.9+ and cu
 git clone https://github.com/amxv/agent-browser-browse.git
 cd agent-browser-browse
 
-bash scripts/install-macos.sh 0.45.0   # Apple Silicon macOS
-bash scripts/install-linux.sh 0.45.0   # Linux x86_64
+bash scripts/install-macos.sh 0.45.1   # Apple Silicon macOS
+bash scripts/install-linux.sh 0.45.1   # Linux x86_64
 ```
 
 A version installs the newest published build of that upstream version. A fix to the patch on an already released upstream version ships as a revision such as `0.45.0-1`, which you can also pass exactly.
