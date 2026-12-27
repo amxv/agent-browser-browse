@@ -79,13 +79,31 @@ PY
 }
 check_sessions
 
+# The repository is private, so releases need the owner's GitHub login. Naming the
+# account keeps this working when gh has another account active. The token is
+# passed only to gh, never to the downloaded binary.
+REPO=amxv/agent-browser-browse
+command -v gh >/dev/null || fail 'GitHub CLI (gh) is required to download private releases'
+gh_token="$(gh auth token --hostname github.com --user amxv)" && [ -n "$gh_token" ] ||
+  fail 'gh is not signed in as amxv; run: gh auth login'
+github() {
+  local seconds="$1"
+  shift
+  GH_TOKEN="$gh_token" GH_HOST=github.com GH_PROMPT_DISABLED=1 python3 -I -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.run(["gh", *sys.argv[2:]], stdin=subprocess.DEVNULL, timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit("gh timed out")
+' "$seconds" "$@"
+}
+
 # A bare upstream version installs its newest published browse revision, so the
 # daily updater, which only knows the upstream version, never downgrades one.
 if [[ "$REQUEST" == *-* ]]; then
   RELEASE="$REQUEST"
 else
-  curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 45 \
-    "https://api.github.com/repos/amxv/agent-browser-browse/releases?per_page=100" --output "$stage/releases.json" ||
+  github 60 api "repos/$REPO/releases?per_page=100" > "$stage/releases.json" ||
     fail 'Release lookup failed; keeping installed binary'
   RELEASE="$(python3 -I - "$stage/releases.json" "$REQUEST" <<'PY'
 import json, re, sys
@@ -102,12 +120,11 @@ PY
 fi
 [[ "$RELEASE" =~ $RELEASE_PATTERN ]] || fail 'Invalid resolved release'
 VERSION="${RELEASE%%-*}"
-base_url="https://github.com/amxv/agent-browser-browse/releases/download/v$RELEASE"
 log "Fetching patched v$RELEASE"
-curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 180 \
-  "$base_url/$ASSET" --output "$stage/$ASSET" || fail 'Release download failed; keeping installed binary'
-curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 --connect-timeout 12 --max-time 45 \
-  "$base_url/SHA256SUMS" --output "$stage/SHA256SUMS" || fail 'Checksum download failed; keeping installed binary'
+github 300 release download "v$RELEASE" --repo "$REPO" --pattern "$ASSET" --dir "$stage" ||
+  fail 'Release download failed; keeping installed binary'
+github 60 release download "v$RELEASE" --repo "$REPO" --pattern SHA256SUMS --dir "$stage" ||
+  fail 'Checksum download failed; keeping installed binary'
 
 # A multi-platform manifest is valid. Require exactly one checksum for this asset.
 # Extract only the five regular files that this project packages, never links.

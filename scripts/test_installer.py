@@ -46,6 +46,7 @@ class InstallerTests(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, char **argv) {
+    if (getenv("GH_TOKEN")) return 6;
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         const char *v = getenv("BROWSE_TEST_VERSION");
         printf("agent-browser %s\n", v ? v : "0.43.0"); return 0;
@@ -77,28 +78,31 @@ int main(int argc, char **argv) {
         self.download.mkdir()
         fakebin = self.root / "fakebin"
         fakebin.mkdir()
-        curl = fakebin / "curl"
-        curl.write_text(
+        gh = fakebin / "gh"
+        gh.write_text(
             "#!/usr/bin/env python3\n"
             "import os,pathlib,re,shutil,sys\n"
             "args=sys.argv[1:]\n"
-            "url=next(a for a in args if a.startswith('https://'))\n"
-            "dest=args[args.index('--output')+1]\n"
             "root=pathlib.Path(os.environ['BROWSE_TEST_DOWNLOAD'])\n"
-            "if url=='https://api.github.com/repos/amxv/agent-browser-browse/releases?per_page=100':\n"
-            "    name='releases.json'\n"
-            "else:\n"
-            "    m=re.fullmatch(r'https://github.com/amxv/agent-browser-browse/releases/download/v(0\\.43\\.0(?:-[0-9]+)?)/([^/]+)',url)\n"
-            "    assert m, url\n"
-            "    (root/'fetched').write_text(m.group(1))\n"
-            "    name=m.group(2)\n"
-            "if not (root/name).exists(): sys.exit(22)\n"
-            "shutil.copyfile(root/name,dest)\n"
+            "if args==['auth','token','--hostname','github.com','--user','amxv']:\n"
+            "    if 'BROWSE_TEST_SIGNED_OUT' in os.environ: sys.exit(1)\n"
+            "    print('fixture-token'); sys.exit()\n"
+            "assert os.environ.get('GH_TOKEN')=='fixture-token'\n"
+            "if args==['api','repos/amxv/agent-browser-browse/releases?per_page=100']:\n"
+            "    listing=root/'releases.json'\n"
+            "    if not listing.exists(): sys.exit(1)\n"
+            "    print(listing.read_text()); sys.exit()\n"
+            "assert args[:2]==['release','download'], args\n"
+            "tag=re.fullmatch(r'v(0\\.43\\.0(?:-[0-9]+)?)',args[2])\n"
+            "assert tag and args[3:6]==['--repo','amxv/agent-browser-browse','--pattern'] and args[7]=='--dir', args\n"
+            "(root/'fetched').write_text(tag.group(1))\n"
+            "if not (root/args[6]).exists(): sys.exit(1)\n"
+            "shutil.copyfile(root/args[6],pathlib.Path(args[8])/args[6])\n"
         )
-        curl.chmod(0o755)
+        gh.chmod(0o755)
         script_name = "install-macos.sh" if self.macos else "install-linux.sh"
         script = (SCRIPTS / script_name).read_text()
-        # Only this disposable copy uses the fake curl, never the real installer.
+        # Only this disposable copy uses the fake gh, never the real installer.
         if self.macos:
             script = script.replace(
                 "export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
@@ -119,6 +123,7 @@ int main(int argc, char **argv) {
             "AGENT_BROWSER_NAMESPACE": "unrelated-custom-namespace",
             "AGENT_BROWSER_SOCKET_DIR": str(self.root / "unrelated-sockets"),
         }
+        self.env.pop("GH_TOKEN", None)
         self.env.pop("BROWSE_TEST_ACTIVE", None)
         self.env.pop("BROWSE_TEST_VERSION", None)
         self.make_archive()
@@ -211,6 +216,13 @@ int main(int argc, char **argv) {
         self.assertEqual(self.current.resolve(), old)
         (self.download / "releases.json").unlink()
         self.run_install(False)
+        self.assertEqual(self.current.resolve(), old)
+
+    def test_signed_out_github_cli_keeps_current(self):
+        old = self.install_existing()
+        self.env["BROWSE_TEST_SIGNED_OUT"] = "1"
+        result = self.run_install(False)
+        self.assertIn("gh is not signed in as amxv", result.stderr)
         self.assertEqual(self.current.resolve(), old)
 
     def test_malformed_release_requests_are_rejected(self):

@@ -23,10 +23,10 @@ Explicit CLI options, environment variables and config still take precedence. Th
 
 ## Install or update
 
-Install stable Google Chrome first. The installers need Bash, Python 3.9+ and curl. They verify the release checksum, architecture and provenance before switching versions, and keep the previous version and your config.
+Install stable Google Chrome first. The installers need Bash, Python 3.9+ and the GitHub CLI (`gh`) signed in as `amxv`, because this repository and its releases are private. They verify the release checksum, architecture and provenance before switching versions, and keep the previous version and your config.
 
 ```bash
-git clone https://github.com/amxv/agent-browser-browse.git
+gh repo clone amxv/agent-browser-browse
 cd agent-browser-browse
 
 bash scripts/install-macos.sh 0.45.1   # Apple Silicon macOS
