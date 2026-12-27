@@ -80,6 +80,7 @@ python3 scripts/package.py darwin-arm64 "v$VERSION"   # or linux-x86_64 on the L
   ```
 
 - To ship a patch change for an upstream version that is already released, publish a browse revision instead of replacing assets: `gh workflow run release.yml --ref main -f upstream_tag=vX.Y.Z -f revision=N` publishes `vX.Y.Z-N`. The archive still records `UPSTREAM_VERSION` X.Y.Z and the binary still reports `agent-browser X.Y.Z`; installers put it in `versions/X.Y.Z-N`. Given a bare `X.Y.Z`, the installers ask the GitHub releases API for the newest published revision of it, so the updater never downgrades one.
+- This repository is private, so the installers download through `gh` as the `amxv` account, whichever account is active. An expired `gh` login on a machine stops its updates.
 - The macOS daily updater calls a local copy of `install-macos.sh`. Updater installs older than v0.43.0 need the refreshed helper, which understands the multi-platform `SHA256SUMS`.
 
 ## Detector verification for a new release
